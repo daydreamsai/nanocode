@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::accounts::{self, AccountsError, PersistedCredentials, RpcKeyAuthorization};
 use super::keys::{self, KeySigner};
 use super::session::channel::{OPEN_SIGNATURE, TIP20_CHANNEL_RESERVE_ADDRESS, TOP_UP_SIGNATURE};
-use super::tx::{self, PATH_USD, USDC};
+use super::tx::{self, OUSD, PATH_USD, USDC};
 
 pub const TEMPO_ID_URL: &str = "https://id.tempo.xyz";
 pub const CLIENT_ID: &str = "nanocode";
@@ -150,7 +150,7 @@ pub fn access_key_request(key_id: Address, chain_id: u64, now: u64) -> Result<Va
         json!({ "address": address(TIP20_CHANNEL_RESERVE_ADDRESS), "selector": selector(signature) })
     }));
     let fee_tokens: &[Address] = if chain_id == tx::CHAIN_ID {
-        &[USDC, PATH_USD]
+        &[USDC, PATH_USD, OUSD]
     } else {
         &[PATH_USD]
     };
