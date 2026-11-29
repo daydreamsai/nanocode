@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::accounts::{self, AccountsError, PersistedCredentials, RpcKeyAuthorization};
 use super::keys::{self, KeySigner};
 use super::session::channel::{OPEN_SIGNATURE, TIP20_CHANNEL_RESERVE_ADDRESS, TOP_UP_SIGNATURE};
-use super::tx::{self, PATH_USD, USDC};
+use super::tx::{self, OUSD, PATH_USD, USDC};
 
 pub const TEMPO_ID_URL: &str = "https://id.tempo.xyz";
 pub const CLIENT_ID: &str = "nanocode";
@@ -22,6 +22,7 @@ const KEY_TYPE: &str = "secp256k1";
 const KEY_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const MACH_ALLOWANCE: u64 = 2_000_000;
 const FEE_ALLOWANCE: u64 = 100_000;
+const OUSD_ALLOWANCE: u64 = 5_000_000;
 const FUNDING_HINT: &str = "2";
 const FUNDING_TOKEN: &str = "MACH";
 const SLOW_DOWN: Duration = Duration::from_secs(5);
@@ -160,6 +161,9 @@ pub fn access_key_request(key_id: Address, chain_id: u64, now: u64) -> Result<Va
             .iter()
             .map(|token| json!({ "token": address(*token), "limit": quantity(FEE_ALLOWANCE) })),
     );
+    if chain_id == tx::CHAIN_ID {
+        limits.push(json!({ "token": address(OUSD), "limit": quantity(OUSD_ALLOWANCE) }));
+    }
     Ok(json!({
         "address": address(key_id),
         "chainId": quantity(chain_id),

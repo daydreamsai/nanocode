@@ -897,24 +897,35 @@ impl Wallet {
     }
 
     fn noted<T>(&self, paid: std::result::Result<T, Fault>) -> std::result::Result<T, Fault> {
+        let host = self.url.host_str().unwrap_or_default();
+        let paid = paid.map_err(|error| match (self.terms.autoswap, error) {
+            (false, Fault::TokenBalance { token, available, required }) => {
+                let symbol = symbol(&token, self.payments.ledger.read(|ledger| ledger.machine));
+                let shown = |amount: String| {
+                    amount
+                        .parse::<u128>()
+                        .map_or(amount, |amount| format!("{} {symbol}", mach(amount)))
+                };
+                Fault::InsufficientBalance(Some(format!(
+                    "the Tempo account holds {} and {host} needs {}; add {symbol} to the account, because nanocode pays {host} in {symbol} as it is, without swapping",
+                    shown(available),
+                    shown(required)
+                )))
+            }
+            (_, error) => error,
+        });
         if let Err(error) = &paid
             && error.is_insufficient_balance()
             && !*self.payments.short.set(true)
         {
-            let host = self.url.host_str().unwrap_or_default();
-            let advice = match (self.terms.autoswap, error) {
-                (false, Fault::TokenBalance { token, .. }) => format!(
-                    "{host} takes {} as it is and nanocode swaps nothing for it, so add {0} to the account",
-                    symbol(token, self.payments.ledger.read(|ledger| ledger.machine))
-                ),
-                _ => {
-                    "/fund buys MACH by card, and nanocode pays with it once it arrives".to_owned()
-                }
+            let advice = match self.terms.autoswap {
+                true => "; /fund buys MACH by card, and nanocode pays with it once it arrives",
+                false => "",
             };
             notify(
                 &self.payments.listeners,
                 Some(format!(
-                    "the Tempo account holds too little to pay {host} ({error}); {advice}"
+                    "the Tempo account holds too little to pay {host} ({error}){advice}"
                 )),
             );
         }
@@ -1531,6 +1542,10 @@ impl Tempo {
             payments.wallet(
                 &nanocode_http::Url::parse(XGATE)?,
                 &Terms {
+                    currency: match args.tempo_currency {
+                        Some(_) => terms.currency,
+                        None => OUSD,
+                    },
                     close: Close::Keep,
                     autoswap: false,
                     ..terms.clone()
