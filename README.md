@@ -25,6 +25,10 @@ nc
 
 `nc default` saves the harness, model, thinking and tier every new session starts with: `nc default claude opus high fast`. `nc default` alone shows them and where they come from, and `nc default reset` clears them. `--model`, `--harness`, `--thinking`, `--tier` and `NANOCODE_MODEL` still win for one run.
 
+## Pay with XGate
+
+`tempo/xgate/<model>` runs Claude through [XGate](https://xgate.run), paid per turn in OUSD from your Tempo ID account, with no API key or subscription: `nc --model tempo/xgate/claude-sonnet-5-5`. [Pay for nanocode with XGate](docs/xgate.md) covers install, sign-in, funding, costs and limits.
+
 ## The SDK
 
 ```toml
