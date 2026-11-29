@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::charge::{AutoswapConfig, AutoswapRoute, resolve_autoswap_route};
 use super::error::Fault;
 use super::events::{Deposit, Events, PaymentUpdate};
+use super::flow::throttled;
 use super::keys::AccessKey;
 use super::protocol::{
     self, Challenge, Credential, INTENT_SESSION, METHOD_NAME, PAYMENT_RECEIPT_HEADER, Receipt,
@@ -2094,9 +2095,9 @@ impl SessionProvider {
         context: &str,
         channel_id: Hash,
     ) -> Result<nanocode_http::Response, Fault> {
-        let error = match nanocode_platform::timeout(self.management_timeout, request.send()).await
-        {
-            Ok(Ok(response)) => return Ok(nanocode_http::decode_flate_response(response)),
+        let sent = self.send_throttled(request);
+        let error = match nanocode_platform::timeout(self.management_timeout, sent).await {
+            Ok(Ok(response)) => return Ok(response),
             Ok(Err(error)) if error.is_connect() => {
                 return Err(Fault::http(format!("{context}: {error}")));
             }
@@ -2107,6 +2108,25 @@ impl SessionProvider {
             .uncertain_top_ups
             .update(|uncertain| uncertain.insert(channel_id));
         Err(Fault::SessionOutcomeUnknown { context: error })
+    }
+
+    async fn send_throttled(
+        &self,
+        mut request: nanocode_http::RequestBuilder,
+    ) -> Result<nanocode_http::Response, nanocode_http::Error> {
+        let started = nanocode_platform::now();
+        loop {
+            let again = request.try_clone();
+            let response = nanocode_http::decode_flate_response(request.send().await?);
+            let (Some(again), Some(wait)) = (again, throttled(&response)) else {
+                return Ok(response);
+            };
+            if started.elapsed().saturating_add(wait) >= self.management_timeout {
+                return Ok(response);
+            }
+            nanocode_platform::sleep(wait).await;
+            request = again;
+        }
     }
 
     async fn management_body(&self, response: nanocode_http::Response) -> String {
@@ -2131,11 +2151,7 @@ impl SessionProvider {
             credential.authorization()?,
         );
         with_management_timeout(self.management_timeout, context, async {
-            request
-                .send()
-                .await
-                .map(nanocode_http::decode_flate_response)
-                .map_err(http(context))
+            self.send_throttled(request).await.map_err(http(context))
         })
         .await
     }

@@ -1,15 +1,17 @@
 use std::collections::HashSet;
 use std::fmt::{self, Display};
 use std::future::Future;
+use std::time::Duration;
 
 use nanocode_http::header::{AUTHORIZATION, HOST, HeaderName, HeaderValue};
+use nanocode_http::layer::retry::{PATIENCE, retry_after};
 use nanocode_http::{Method, Request, Response, StatusCode, Url};
 
 use super::error::Fault;
 use super::events::{Events, PaymentResponse};
 use super::protocol::{
     self, ACCEPT_PAYMENT_HEADER, Challenge, Credential, INTENT_CHARGE, INTENT_SESSION, METHOD_NAME,
-    PAYMENT_RECEIPT_HEADER, Receipt,
+    PAYMENT_RECEIPT_HEADER, PAYMENT_SCHEME, Receipt,
 };
 use super::provider::{PaymentContext, PaymentProvider, PendingPayment};
 
@@ -261,6 +263,23 @@ fn session_origin_mismatch() -> HttpFault {
     HttpFault::Payment(Fault::config("session response origin mismatch"))
 }
 
+pub(crate) fn throttled(response: &Response) -> Option<Duration> {
+    if response.status() != StatusCode::TOO_MANY_REQUESTS {
+        return None;
+    }
+    retry_after(response.headers()).filter(|wait| !wait.is_zero())
+}
+
+fn carries_credential(request: &Request) -> bool {
+    request.headers().values().any(|value| {
+        value
+            .as_bytes()
+            .split(u8::is_ascii_whitespace)
+            .next()
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case(PAYMENT_SCHEME.as_bytes()))
+    })
+}
+
 pub async fn send_with_exchange<P: PaymentProvider, X: Exchange>(
     exchange: &mut X,
     request: Request,
@@ -408,6 +427,7 @@ impl<P: PaymentProvider> Flow<'_, P> {
                     Prepaid::Unpaid(response) => response,
                 }
             }
+            _ if payment_allowed => self.send_unpaid(exchange, request).await?,
             _ => exchange.send(request).await.map_err(FlowError::Send)?,
         };
         if response.status() != StatusCode::PAYMENT_REQUIRED || !payment_allowed {
@@ -536,10 +556,9 @@ impl<P: PaymentProvider> Flow<'_, P> {
                 }
                 retried_stale_session = true;
                 paid_ids.clear();
-                response = exchange
-                    .send(retry.try_clone().ok_or(HttpFault::CloneFailed)?)
-                    .await
-                    .map_err(FlowError::Send)?;
+                response = self
+                    .send_unpaid(exchange, retry.try_clone().ok_or(HttpFault::CloneFailed)?)
+                    .await?;
                 continue;
             }
             let has_receipt = response.headers().contains_key(PAYMENT_RECEIPT_HEADER);
@@ -565,6 +584,29 @@ impl<P: PaymentProvider> Flow<'_, P> {
         Ok(response)
     }
 
+    async fn send_unpaid<X: Exchange>(
+        &self,
+        exchange: &mut X,
+        mut request: Request,
+    ) -> Result<Response, FlowError<X::Error>> {
+        if carries_credential(&request) {
+            return exchange.send(request).await.map_err(FlowError::Send);
+        }
+        let mut waited = Duration::ZERO;
+        for _ in 0..self.max_payment_retries {
+            let again = request.try_clone();
+            let response = exchange.send(request).await.map_err(FlowError::Send)?;
+            let wait = throttled(&response).filter(|wait| waited.saturating_add(*wait) <= PATIENCE);
+            let (Some(again), Some(wait)) = (again, wait) else {
+                return Ok(response);
+            };
+            waited += wait;
+            nanocode_platform::sleep(wait).await;
+            request = again;
+        }
+        exchange.send(request).await.map_err(FlowError::Send)
+    }
+
     async fn send_prepaid<X: Exchange>(
         &self,
         exchange: &mut X,
@@ -575,11 +617,10 @@ impl<P: PaymentProvider> Flow<'_, P> {
         credential: Credential,
     ) -> Result<Prepaid, FlowError<X::Error>> {
         let Ok(header) = authorization_value(&credential) else {
-            return exchange
-                .send(request)
+            return self
+                .send_unpaid(exchange, request)
                 .await
-                .map(Prepaid::Unpaid)
-                .map_err(FlowError::Send);
+                .map(Prepaid::Unpaid);
         };
         request
             .headers_mut()
@@ -602,11 +643,7 @@ impl<P: PaymentProvider> Flow<'_, P> {
             let retry = retry
                 .and_then(Request::try_clone)
                 .ok_or(HttpFault::CloneFailed)?;
-            return exchange
-                .send(retry)
-                .await
-                .map(Prepaid::Unpaid)
-                .map_err(FlowError::Send);
+            return self.send_unpaid(exchange, retry).await.map(Prepaid::Unpaid);
         }
         if status.is_success() {
             let receipt = paid_receipt(&response, &challenge, &credential);
