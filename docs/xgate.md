@@ -78,8 +78,8 @@ nanocode sends each paid request once. It never retries or hedges one, because a
 
 nanocode never closes the XGate channel. It keeps it open when it exits, and `--tempo-close-session` does not change that. XGate closes it instead:
 
-- **Idle close.** One hour after the last purchase, XGate closes the channel. It uses the latest voucher it holds, settles what you actually spent, and refunds the rest of the deposit on chain to the same Tempo account.
-- **Key expiry.** When the Tempo ID key expires (after 24 hours), XGate closes the channel the same way, with the same refund.
+- **Idle close.** XGate closes a channel one hour after its last purchase (its current mainnet setting). It uses the latest voucher it holds, settles what you actually spent, and refunds the rest of the deposit on chain to the same Tempo account.
+- **Expired key.** The Tempo ID key expiring (after 24 hours) does not close the channel by itself. When a voucher signed by the expired key arrives, XGate refuses it, retires the channel and closes it with the voucher it already holds. The refund is the same. If no request comes, the idle close handles it.
 
 To get your deposit back, stop using the channel and wait. A run within the hour reuses the channel and its remaining deposit. After the close, the next run opens a new channel. The refund is automatic, and you can't force it sooner. Each `--tempo-session` name has its own channel.
 
