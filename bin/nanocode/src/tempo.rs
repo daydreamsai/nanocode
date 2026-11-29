@@ -52,6 +52,7 @@ const TEMPO_GATEWAY: &str = "https://gateway.tempo-dev.workers.dev";
 const BOUNDLESS: &str = "https://api.inference.boundless.network/mpp/v1";
 const XGATE: &str = "https://api.xgate.run";
 const XGATE_OPERATION: &str = "messages";
+const XGATE_IDENTITY: &str = "You are nanocode, a coding agent.";
 const PAYMENT_SCHEME: &str = "payment ";
 const SHOULD_RETRY: &str = "x-should-retry";
 const PAID_RESPONSE_BYTES_MAX: usize = 32 * 1024 * 1024;
@@ -1662,7 +1663,8 @@ impl Tempo {
             Ok(builder
                 .max_tokens(limits.output_tokens)
                 .context_window_tokens(limits.context_tokens)
-                .hedging(unhedged.clone()))
+                .hedging(unhedged.clone())
+                .identity(XGATE_IDENTITY))
         })
     }
 
