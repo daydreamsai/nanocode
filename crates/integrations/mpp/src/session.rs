@@ -77,10 +77,17 @@ struct SpendLedger {
 }
 
 impl SpendLedger {
-    fn record(&mut self, channel_id: &str, spent: u128, quoted: Option<u128>) -> u128 {
-        let cost = match self.channels.get(channel_id) {
-            Some(previous) => spent.saturating_sub(*previous),
-            None => quoted.unwrap_or_default(),
+    fn record(
+        &mut self,
+        channel_id: &str,
+        spent: u128,
+        charged: Option<u128>,
+        quoted: Option<u128>,
+    ) -> u128 {
+        let cost = match (charged, self.channels.get(channel_id)) {
+            (Some(charged), _) => charged,
+            (None, Some(previous)) => spent.saturating_sub(*previous),
+            (None, None) => quoted.unwrap_or_default(),
         };
         self.channels.insert(channel_id.to_owned(), spent);
         self.spent += cost;
@@ -2849,6 +2856,10 @@ impl SessionProvider {
             .and_then(Value::as_str)
             .and_then(|value| value.parse::<u128>().ok())?;
         let channel_id = hash_text(&parse_hash(&receipt.reference).ok()?);
+        let charged = match receipt.extension("chargedAmount") {
+            Some(text) => Some(text.parse::<u128>().ok()?),
+            None => None,
+        };
         let quoted = challenge
             .request
             .decode::<SessionRequest>()
@@ -2857,7 +2868,7 @@ impl SessionProvider {
         let cost = self
             .shared
             .spend
-            .update(|ledger| ledger.record(&channel_id, spent, quoted));
+            .update(|ledger| ledger.record(&channel_id, spent, charged, quoted));
         if let Ok(runtime) = nanocode_platform::Handle::try_current() {
             let provider = self.clone();
             let id = channel_id.clone();
