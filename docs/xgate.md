@@ -76,12 +76,18 @@ nanocode sends each paid request once. It never retries or hedges one, because a
 
 ## Getting your deposit back
 
-nanocode never closes the XGate channel. It keeps it open when it exits, and `--tempo-close-session` does not change that. XGate closes it instead:
+nanocode closes the XGate channel when it exits: when you quit the TUI (Ctrl-C twice, or `/quit`) and when `nc exec` finishes. It sends the close to the path it paid on, `/providers/anthropic/v1/messages`, and prints `closed the api.xgate.run session cooperatively` once XGate accepts. XGate settles what you actually spent and refunds the rest of the deposit on chain to the same Tempo account. The refund arrives once that close transaction lands. The next run opens a new channel, with gas paid by XGate.
 
-- **Idle close.** XGate closes a channel one hour after its last purchase (its current mainnet setting). It uses the latest voucher it holds, settles what you actually spent, and refunds the rest of the deposit on chain to the same Tempo account.
+The close waits at most 60 s, so exit never hangs for long: XGate answering busy is retried every 5 s within it, a `429` is retried after its `Retry-After`, and a close request with no answer gives up after 30 s. A process killed by a signal (SIGTERM, or SIGINT to `nc exec`) exits without closing. A channel another running nanocode still pays from stays open for that process to close.
+
+`--tempo-keep-session` keeps the channel open instead, so the next run reuses it and its remaining deposit without a new on-chain open. A later run without the flag closes it on exit.
+
+If a close fails or nanocode exits without one, the channel stays open and the next run reuses it. If no run comes, XGate closes it for you:
+
+- **Idle close.** XGate closes a channel one hour after its last purchase (its current mainnet setting). It uses the latest voucher it holds, settles what you actually spent, and refunds the rest of the deposit on chain to the same Tempo account. nanocode prints one line when this is the fallback: `closing the api.xgate.run session: …; it stays open for the next run, and the service closes it once idle and refunds the rest`.
 - **Expired key.** The Tempo ID key expiring (after 24 hours) does not close the channel by itself. When a voucher signed by the expired key arrives, XGate refuses it, retires the channel and closes it with the voucher it already holds. The refund is the same. If no request comes, the idle close handles it.
 
-To get your deposit back, stop using the channel and wait. A run within the hour reuses the channel and its remaining deposit. After the close, the next run opens a new channel. The refund is automatic, and you can't force it sooner. Each `--tempo-session` name has its own channel.
+Each `--tempo-session` name has its own channel.
 
 ## Privacy
 
@@ -100,7 +106,7 @@ XGate removes request metadata and caller identity before it calls Anthropic. On
 
 | Symptom | Fix |
 | --- | --- |
-| 429 | nanocode waits for `Retry-After`, then resends unpaid quotes (up to 3 times) and top-ups. A paid request answered 429 is not resent: wait and send the turn again. |
+| 429 | nanocode waits for `Retry-After`, then resends unpaid quotes (up to 3 times), top-ups and the close on exit. A paid request answered 429 is not resent: wait and send the turn again. |
 | A brand-new key is refused on its first XGate channel open | XGate won't pay gas to register a key that isn't on chain yet. Register it with one small paid request on the Tempo gateway, then retry: `nc exec --model tempo/claude-haiku-4-5-20251001 "say ok"`. |
 | The key expired (after 24 hours) | Run `/login tempo` to get a new key with fresh limits. |
 | "the Tempo account holds … and api.xgate.run needs …" | Add that token to the account. nanocode pays XGate in it as is and does not swap. |
@@ -115,7 +121,7 @@ XGate removes request metadata and caller identity before it calls Anthropic. On
 | `--tempo-currency` | `NANOCODE_TEMPO_CURRENCY` | Token to pay in: `ousd` unless set, or `usdc.e` (key limit 0.1) or a token address. It also sets the token for the Tempo gateway, which defaults to `mach`. |
 | `--tempo-deposit` | `NANOCODE_TEMPO_DEPOSIT` | Cap on the channel deposit and each top-up, in base units with 6 decimals: `2000000` (2.0) unless set. Shared with the Tempo gateway. |
 | `--tempo-session` | `NANOCODE_TEMPO_SESSION` | Pay from a named channel instead of the shared one. |
-| `--tempo-close-session`, `--tempo-keep-session` | `NANOCODE_TEMPO_CLOSE_SESSION`, `NANOCODE_TEMPO_KEEP_SESSION` | No effect: nanocode keeps the XGate channel open, and XGate closes and refunds it. |
+| `--tempo-close-session`, `--tempo-keep-session` | `NANOCODE_TEMPO_CLOSE_SESSION`, `NANOCODE_TEMPO_KEEP_SESSION` | Close the XGate channel on exit and get the unspent deposit back (the default), or keep it open for the next run to reuse. |
 | `--tempo-fee-token` | `NANOCODE_TEMPO_FEE_TOKEN` | Leave unset: XGate pays the gas. |
 | `--max-output-tokens`, `--context-window` | `NANOCODE_MAX_OUTPUT_TOKENS`, `NANOCODE_CONTEXT_WINDOW` | No effect: the route uses XGate's listed limits. |
 | `--hedge-floor-ms`, `--hedge-cap-percent`, `--hedge-window` | `NANOCODE_HEDGE_*` | No effect: XGate requests are never hedged. |

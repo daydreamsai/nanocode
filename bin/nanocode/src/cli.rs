@@ -510,7 +510,7 @@ const GATEWAY: Group = Group::named(
             .long("tempo-close-session")
             .env("NANOCODE_TEMPO_CLOSE_SESSION")
             .help(
-                "Close the Tempo gateway's session and those of the services shell commands paid cooperatively on exit, which returns the unspent deposit at once; the default, so this flag only spells it out. A session another running process still pays from stays open",
+                "Close the sessions of the Tempo gateway, XGate and the services shell commands paid cooperatively on exit, which returns the unspent deposit at once; the default, so this flag only spells it out. A session another running process still pays from stays open",
             ),
         Argument::flag("tempo_keep_session")
             .long("tempo-keep-session")
