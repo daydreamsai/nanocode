@@ -2856,10 +2856,11 @@ impl SessionProvider {
             .and_then(Value::as_str)
             .and_then(|value| value.parse::<u128>().ok())?;
         let channel_id = hash_text(&parse_hash(&receipt.reference).ok()?);
-        let charged = match receipt.extension("chargedAmount") {
-            Some(text) => Some(text.parse::<u128>().ok()?),
-            None => None,
+        let reported = |name| match receipt.extension(name) {
+            Some(text) => text.parse::<u128>().ok().map(Some),
+            None => Some(None),
         };
+        let (charged, deposit) = (reported("chargedAmount")?, reported("deposit")?);
         let quoted = challenge
             .request
             .decode::<SessionRequest>()
@@ -2869,6 +2870,9 @@ impl SessionProvider {
             .shared
             .spend
             .update(|ledger| ledger.record(&channel_id, spent, charged, quoted));
+        if let Some(deposit) = deposit {
+            self.raise_reported_deposit(context.url.as_str(), &channel_id, deposit);
+        }
         if let Ok(runtime) = nanocode_platform::Handle::try_current() {
             let provider = self.clone();
             let id = channel_id.clone();
@@ -2881,6 +2885,31 @@ impl SessionProvider {
         }
         self.prepay(context, challenge, channel_id, spent, quoted);
         Some(cost)
+    }
+
+    fn raise_reported_deposit(&self, url: &str, channel_id: &str, deposit: u128) {
+        let Some(key) = self.channel_key_of(channel_id) else {
+            return;
+        };
+        let raised = self.shared.channels.update(|channels| {
+            let entry = channels
+                .get_mut(&key)
+                .filter(|entry| entry.id() == channel_id && entry.deposit < deposit)?;
+            let previous = entry.deposit;
+            entry.deposit = deposit;
+            Some((previous, entry.clone()))
+        });
+        let Some((previous, entry)) = raised else {
+            return;
+        };
+        assert!(entry.deposit > previous);
+        self.report_deposit(url, &entry, entry.deposit - previous, false);
+        if let Ok(runtime) = nanocode_platform::Handle::try_current() {
+            let provider = self.clone();
+            runtime.spawn(async move {
+                let _ = provider.persist_channel(&entry).await;
+            });
+        }
     }
 
     pub(crate) fn stream_event(
