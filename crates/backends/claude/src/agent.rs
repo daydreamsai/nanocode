@@ -893,6 +893,7 @@ pub struct ClaudeBuilder {
     images: ImageHistory,
     system: String,
     system_blocks: Option<Vec<Value>>,
+    identity: Option<String>,
     model_systems: Vec<(String, Arc<str>)>,
     workspace: String,
     workspace_resolver: Option<WorkspaceResolver>,
@@ -1003,6 +1004,7 @@ impl ClaudeBuilder {
             images: ImageHistory::default(),
             system: String::new(),
             system_blocks: None,
+            identity: None,
             model_systems: Vec::new(),
             workspace: String::new(),
             workspace_resolver: None,
@@ -1398,6 +1400,11 @@ impl ClaudeBuilder {
         self.model_systems
             .retain(|(existing, _)| *existing != model);
         self.model_systems.push((model, instructions.into()));
+        self
+    }
+
+    pub fn identity(mut self, identity: impl Into<String>) -> Self {
+        self.identity = Some(identity.into());
         self
     }
 

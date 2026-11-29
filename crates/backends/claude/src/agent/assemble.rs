@@ -473,13 +473,19 @@ pub(super) fn build(mut builder: ClaudeBuilder) -> Result<(Agent, AgentEvents)> 
     let session_events = runtime.events();
     let system_blocks = builder.system_blocks.map(Arc::new).or_else(|| {
         builder.system.is_empty().then(|| {
-            crate::instructions::default_system_blocks(
+            let mut blocks = crate::instructions::default_system_blocks(
                 builder.code_only,
                 &builder.claude.model,
                 builder.codesign,
                 builder.upstream_context,
                 builder.headless,
-            )
+            );
+            if let (Some(identity), Some(first)) =
+                (&builder.identity, Arc::make_mut(&mut blocks).first_mut())
+            {
+                first["text"] = Value::from(identity.as_str());
+            }
+            blocks
         })
     });
     let fixed_date = builder
