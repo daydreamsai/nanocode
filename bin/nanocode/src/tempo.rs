@@ -87,7 +87,7 @@ const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']
 #[derive(Clone)]
 struct Mpp {
     wallet: Wallet,
-    probe: (String, Option<&'static str>),
+    probe: Option<(String, Option<&'static str>)>,
     warm: Arc<Warm>,
     identity: Option<Arc<Identity>>,
     per_purchase: bool,
@@ -100,7 +100,7 @@ struct Warm {
 }
 
 impl Mpp {
-    fn new(wallet: Wallet, probe: (String, Option<&'static str>)) -> Self {
+    fn new(wallet: Wallet, probe: Option<(String, Option<&'static str>)>) -> Self {
         Self {
             wallet,
             probe,
@@ -125,6 +125,9 @@ impl Mpp {
     }
 
     async fn preconnect(&self, request: &[u8]) {
+        let Some((url, model)) = &self.probe else {
+            return;
+        };
         if self.warm.done.is_fired() {
             return;
         }
@@ -136,7 +139,6 @@ impl Mpp {
                 else {
                     return;
                 };
-                let (url, model) = &self.probe;
                 let model = match model {
                     Some(model) => Value::from(*model),
                     None => match serde_json::from_slice::<Value>(request) {
@@ -750,6 +752,7 @@ struct Terms {
     variant: Option<String>,
     close: Close,
     autoswap: bool,
+    prepaid: bool,
 }
 
 impl Terms {
@@ -761,6 +764,7 @@ impl Terms {
             variant: None,
             close,
             autoswap: true,
+            prepaid: true,
         })
     }
 
@@ -794,6 +798,7 @@ impl Terms {
             variant: (currency != machine).then_some(wanted),
             close: Close::on_exit(args, Close::Responses),
             autoswap: true,
+            prepaid: true,
         })
     }
 }
@@ -1012,6 +1017,9 @@ impl PaymentProvider for Wallet {
     }
 
     async fn prepaid_credential(&self, context: PaymentContext) -> Option<(Challenge, Credential)> {
+        if !self.terms.prepaid {
+            return None;
+        }
         self.get().await.ok()?.prepaid_credential(context).await
     }
 
@@ -1549,10 +1557,11 @@ impl Tempo {
                     },
                     close: Close::Keep,
                     autoswap: false,
+                    prepaid: false,
                     ..terms.clone()
                 },
             ),
-            (xgate_messages.clone(), None),
+            None,
         )
         .per_purchase();
         let unsponsored = Terms {
@@ -1564,18 +1573,18 @@ impl Tempo {
         };
         let boundless = Mpp::new(
             payments.wallet(&nanocode_http::Url::parse(BOUNDLESS)?, &unsponsored),
-            (format!("{BOUNDLESS}/responses"), None),
+            Some((format!("{BOUNDLESS}/responses"), None)),
         )
         .identified(identity.clone());
         let client = payments.client()?;
         let xgate_client = client.clone();
         let responses = Mpp::new(
             wallet.clone(),
-            (format!("{TEMPO_GATEWAY}/v1/responses"), None),
+            Some((format!("{TEMPO_GATEWAY}/v1/responses"), None)),
         )
         .identified(identity.clone());
-        let messages =
-            Mpp::new(wallet, (format!("{TEMPO_GATEWAY}/v1/messages"), None)).identified(identity);
+        let messages = Mpp::new(wallet, Some((format!("{TEMPO_GATEWAY}/v1/messages"), None)))
+            .identified(identity);
         let (openai_client, claude_client) = (client.clone(), client.clone());
         Ok(Self {
             openai: Arc::new(move || {

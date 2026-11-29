@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::charge::{AutoswapConfig, AutoswapRoute, resolve_autoswap_route};
 use super::error::Fault;
 use super::events::{Deposit, Events, PaymentUpdate};
+use super::flow::throttled;
 use super::keys::AccessKey;
 use super::protocol::{
     self, Challenge, Credential, INTENT_SESSION, METHOD_NAME, PAYMENT_RECEIPT_HEADER, Receipt,
@@ -76,10 +77,17 @@ struct SpendLedger {
 }
 
 impl SpendLedger {
-    fn record(&mut self, channel_id: &str, spent: u128, quoted: Option<u128>) -> u128 {
-        let cost = match self.channels.get(channel_id) {
-            Some(previous) => spent.saturating_sub(*previous),
-            None => quoted.unwrap_or_default(),
+    fn record(
+        &mut self,
+        channel_id: &str,
+        spent: u128,
+        charged: Option<u128>,
+        quoted: Option<u128>,
+    ) -> u128 {
+        let cost = match (charged, self.channels.get(channel_id)) {
+            (Some(charged), _) => charged,
+            (None, Some(previous)) => spent.saturating_sub(*previous),
+            (None, None) => quoted.unwrap_or_default(),
         };
         self.channels.insert(channel_id.to_owned(), spent);
         self.spent += cost;
@@ -2094,9 +2102,9 @@ impl SessionProvider {
         context: &str,
         channel_id: Hash,
     ) -> Result<nanocode_http::Response, Fault> {
-        let error = match nanocode_platform::timeout(self.management_timeout, request.send()).await
-        {
-            Ok(Ok(response)) => return Ok(nanocode_http::decode_flate_response(response)),
+        let sent = self.send_throttled(request);
+        let error = match nanocode_platform::timeout(self.management_timeout, sent).await {
+            Ok(Ok(response)) => return Ok(response),
             Ok(Err(error)) if error.is_connect() => {
                 return Err(Fault::http(format!("{context}: {error}")));
             }
@@ -2107,6 +2115,25 @@ impl SessionProvider {
             .uncertain_top_ups
             .update(|uncertain| uncertain.insert(channel_id));
         Err(Fault::SessionOutcomeUnknown { context: error })
+    }
+
+    async fn send_throttled(
+        &self,
+        mut request: nanocode_http::RequestBuilder,
+    ) -> Result<nanocode_http::Response, nanocode_http::Error> {
+        let started = nanocode_platform::now();
+        loop {
+            let again = request.try_clone();
+            let response = nanocode_http::decode_flate_response(request.send().await?);
+            let (Some(again), Some(wait)) = (again, throttled(&response)) else {
+                return Ok(response);
+            };
+            if started.elapsed().saturating_add(wait) >= self.management_timeout {
+                return Ok(response);
+            }
+            nanocode_platform::sleep(wait).await;
+            request = again;
+        }
     }
 
     async fn management_body(&self, response: nanocode_http::Response) -> String {
@@ -2131,11 +2158,7 @@ impl SessionProvider {
             credential.authorization()?,
         );
         with_management_timeout(self.management_timeout, context, async {
-            request
-                .send()
-                .await
-                .map(nanocode_http::decode_flate_response)
-                .map_err(http(context))
+            self.send_throttled(request).await.map_err(http(context))
         })
         .await
     }
@@ -2833,6 +2856,11 @@ impl SessionProvider {
             .and_then(Value::as_str)
             .and_then(|value| value.parse::<u128>().ok())?;
         let channel_id = hash_text(&parse_hash(&receipt.reference).ok()?);
+        let reported = |name| match receipt.extension(name) {
+            Some(text) => text.parse::<u128>().ok().map(Some),
+            None => Some(None),
+        };
+        let (charged, deposit) = (reported("chargedAmount")?, reported("deposit")?);
         let quoted = challenge
             .request
             .decode::<SessionRequest>()
@@ -2841,7 +2869,10 @@ impl SessionProvider {
         let cost = self
             .shared
             .spend
-            .update(|ledger| ledger.record(&channel_id, spent, quoted));
+            .update(|ledger| ledger.record(&channel_id, spent, charged, quoted));
+        if let Some(deposit) = deposit {
+            self.raise_reported_deposit(context.url.as_str(), &channel_id, deposit);
+        }
         if let Ok(runtime) = nanocode_platform::Handle::try_current() {
             let provider = self.clone();
             let id = channel_id.clone();
@@ -2854,6 +2885,31 @@ impl SessionProvider {
         }
         self.prepay(context, challenge, channel_id, spent, quoted);
         Some(cost)
+    }
+
+    fn raise_reported_deposit(&self, url: &str, channel_id: &str, deposit: u128) {
+        let Some(key) = self.channel_key_of(channel_id) else {
+            return;
+        };
+        let raised = self.shared.channels.update(|channels| {
+            let entry = channels
+                .get_mut(&key)
+                .filter(|entry| entry.id() == channel_id && entry.deposit < deposit)?;
+            let previous = entry.deposit;
+            entry.deposit = deposit;
+            Some((previous, entry.clone()))
+        });
+        let Some((previous, entry)) = raised else {
+            return;
+        };
+        assert!(entry.deposit > previous);
+        self.report_deposit(url, &entry, entry.deposit - previous, false);
+        if let Ok(runtime) = nanocode_platform::Handle::try_current() {
+            let provider = self.clone();
+            runtime.spawn(async move {
+                let _ = provider.persist_channel(&entry).await;
+            });
+        }
     }
 
     pub(crate) fn stream_event(
