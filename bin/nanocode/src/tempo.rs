@@ -750,6 +750,7 @@ struct Terms {
     variant: Option<String>,
     close: Close,
     autoswap: bool,
+    prepaid: bool,
 }
 
 impl Terms {
@@ -761,6 +762,7 @@ impl Terms {
             variant: None,
             close,
             autoswap: true,
+            prepaid: true,
         })
     }
 
@@ -794,6 +796,7 @@ impl Terms {
             variant: (currency != machine).then_some(wanted),
             close: Close::on_exit(args, Close::Responses),
             autoswap: true,
+            prepaid: true,
         })
     }
 }
@@ -1012,6 +1015,9 @@ impl PaymentProvider for Wallet {
     }
 
     async fn prepaid_credential(&self, context: PaymentContext) -> Option<(Challenge, Credential)> {
+        if !self.terms.prepaid {
+            return None;
+        }
         self.get().await.ok()?.prepaid_credential(context).await
     }
 
@@ -1549,6 +1555,7 @@ impl Tempo {
                     },
                     close: Close::Keep,
                     autoswap: false,
+                    prepaid: false,
                     ..terms.clone()
                 },
             ),
