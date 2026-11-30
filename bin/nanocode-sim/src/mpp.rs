@@ -81,10 +81,11 @@ pub enum MppMutation {
     SpentSaveRegresses,
     ReserveSkipsCompare,
     KeysIgnoreCalls,
+    BatchSkipsScopes,
 }
 
 impl MppMutation {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::None,
         Self::DropAbandon,
         Self::ReceiptOnRefusal,
@@ -99,6 +100,7 @@ impl MppMutation {
         Self::SpentSaveRegresses,
         Self::ReserveSkipsCompare,
         Self::KeysIgnoreCalls,
+        Self::BatchSkipsScopes,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -123,6 +125,7 @@ impl MppMutation {
             Self::SpentSaveRegresses => "spent_save_regresses",
             Self::ReserveSkipsCompare => "reserve_skips_compare",
             Self::KeysIgnoreCalls => "keys_ignore_calls",
+            Self::BatchSkipsScopes => "batch_skips_scopes",
         }
     }
 
@@ -940,9 +943,12 @@ fn access_keys(seed: u64) -> Result<(), String> {
     std::fs::remove_file(&path)
         .map_err(|error| format!("removing the credentials failed: {error}"))?;
     match selected {
-        [Ok([true, true]), Ok([false, true])] => Ok(()),
+        [
+            Ok([true, true, true, false]),
+            Ok([false, true, false, false]),
+        ] => Ok(()),
         [full, partial] => Err(format!(
-            "[session, proof] key selection is {full:?} with every escrow call scoped and {partial:?} without escrow call {omitted}"
+            "[session, proof, direct open, swap open] is {full:?} with every escrow call scoped and {partial:?} without escrow call {omitted}"
         )),
     }
 }
@@ -952,6 +958,7 @@ fn simulate(seed: u64, mutation: MppMutation) -> MppOutcome {
         MppMutation::SpentSaveRegresses => StoreMutation::SpentSaveRegresses,
         MppMutation::ReserveSkipsCompare => StoreMutation::ReserveSkipsCompare,
         MppMutation::KeysIgnoreCalls => StoreMutation::KeysIgnoreCalls,
+        MppMutation::BatchSkipsScopes => StoreMutation::BatchSkipsScopes,
         _ => StoreMutation::None,
     });
     let script = Script::of(seed);

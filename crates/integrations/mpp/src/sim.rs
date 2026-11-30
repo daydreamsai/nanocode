@@ -1,13 +1,14 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use nanocode_tempo::{Address, SigningKey, abi::selector, hex};
+use nanocode_tempo::{Address, Call, SigningKey, U256, abi::selector, hex};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::accounts::RpcKeyAuthorization;
+use super::charge;
 use super::keys::{self, Accounts};
-use super::session::channel::TIP20_CHANNEL_RESERVE_ADDRESS;
+use super::session::channel::{self, TIP20_CHANNEL_RESERVE_ADDRESS};
 use super::session::wire::ChannelDescriptor;
 use super::store::{ChannelStore, StoreFault, StoredChannelEntry};
 use super::tempo_id::ESCROW_SIGNATURES;
@@ -20,6 +21,7 @@ pub enum Mutation {
     SpentSaveRegresses,
     ReserveSkipsCompare,
     KeysIgnoreCalls,
+    BatchSkipsScopes,
 }
 
 pub const ESCROW_CALLS: usize = ESCROW_SIGNATURES.len();
@@ -104,14 +106,10 @@ pub fn tempo_id_keys(
     secret: &[u8; 32],
     omitted: Option<usize>,
     path: &Path,
-) -> Result<[bool; 2], String> {
+) -> Result<[bool; 4], String> {
     let chain_id = tx::CHAIN_ID;
     let account = SigningKey::secp256k1(root).map_err(|error| error.to_string())?;
     let key = SigningKey::secp256k1(secret).map_err(|error| error.to_string())?;
-    let (Some(mach), Some(swapper)) = (tx::machine_token(chain_id), tx::machine_swapper(chain_id))
-    else {
-        return Err(format!("chain {chain_id} has no MACH token or swapper"));
-    };
     let address = |address: Address| hex::encode_prefixed(address.as_bytes());
     let rule = |signature: &str| json!({ "selector": hex::encode_prefixed(selector(signature)) });
     let escrow: Vec<Value> = ESCROW_SIGNATURES
@@ -124,14 +122,7 @@ pub fn tempo_id_keys(
         "chainId": format!("{chain_id:#x}"),
         "keyId": address(key.address()),
         "keyType": "secp256k1",
-        "allowedCalls": [
-            { "target": address(mach), "selectorRules": [
-                rule(tx::SIGNATURE_TRANSFER_WITH_MEMO),
-                { "selector": hex::encode_prefixed(selector(tx::SIGNATURE_APPROVE)), "recipients": [address(swapper)] },
-            ] },
-            { "target": address(swapper), "selectorRules": [rule(tx::SIGNATURE_SWAP_TO)] },
-            { "target": address(TIP20_CHANNEL_RESERVE_ADDRESS), "selectorRules": escrow },
-        ],
+        "allowedCalls": [{ "target": address(TIP20_CHANNEL_RESERVE_ADDRESS), "selectorRules": escrow }],
         "signature": { "type": "secp256k1", "r": "0x0", "s": "0x0", "yParity": "0x0" },
     });
     let parsed =
@@ -160,8 +151,34 @@ pub fn tempo_id_keys(
     let accounts = Accounts::from_store(path)
         .map_err(|error| error.to_string())?
         .with_chain_id(chain_id);
+    let open = Call {
+        to: TIP20_CHANNEL_RESERVE_ADDRESS,
+        value: U256::ZERO,
+        input: channel::open_call(
+            account.address(),
+            Address::ZERO,
+            tx::USDC,
+            1,
+            [0; 32],
+            key.address(),
+        )
+        .map_err(|error| error.to_string())?,
+    };
+    let swap = [
+        charge::build_approve_call(tx::PATH_USD, 1),
+        charge::build_swap_call(tx::PATH_USD, tx::USDC, 1, 1, 0),
+        open.clone(),
+    ];
+    let session = accounts.session_access_key();
+    let allows = |calls: &[Call]| {
+        session
+            .as_ref()
+            .is_ok_and(|key| key.allow_calls(calls).is_ok())
+    };
     Ok([
-        accounts.session_access_key().is_ok(),
+        session.is_ok(),
         accounts.proof_access_key().is_ok(),
+        allows(std::slice::from_ref(&open)),
+        allows(&swap),
     ])
 }

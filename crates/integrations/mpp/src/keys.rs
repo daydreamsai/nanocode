@@ -10,7 +10,7 @@ use std::{
 
 use nanocode_sync::Atom;
 use nanocode_tempo::{
-    Address, CallScope, ClientData, KeyAuthorization, KeychainSignature, P256Signature,
+    Address, Call, CallScope, ClientData, KeyAuthorization, KeychainSignature, P256Signature,
     PrimitiveSignature, SelectorRule, SignatureType, SignedKeyAuthorization, SigningKey,
     TempoSignature, TempoTransaction, sha256,
 };
@@ -479,6 +479,26 @@ impl AccessKey {
 
     pub(crate) fn key_authorization(&self) -> Option<&SignedKeyAuthorization> {
         self.key_authorization.as_deref()
+    }
+
+    pub(crate) fn allow_calls(&self, calls: &[Call]) -> Result<(), AccountsError> {
+        let calls: Vec<IntentCall<'_>> = calls
+            .iter()
+            .map(|call| IntentCall {
+                to: Some(call.to),
+                input: &call.input,
+            })
+            .collect();
+        let scopes = self
+            .key_authorization()
+            .and_then(|signed| signed.authorization.allowed_calls.as_deref());
+        match mutated(Mutation::BatchSkipsScopes) || scopes_match(scopes, Some(&calls)) {
+            true => Ok(()),
+            false => Err(AccountsError::MissingAccessKey {
+                account: self.account,
+                chain_id: self.chain_id,
+            }),
+        }
     }
 
     pub(crate) fn sign_hash(&self, hash: &[u8; WORD]) -> Result<PrimitiveSignature, KeyError> {
