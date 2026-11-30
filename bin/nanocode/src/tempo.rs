@@ -51,6 +51,7 @@ const GATEWAY: &str = "https://gateway.tempo-dev.workers.dev/mcp";
 const TEMPO_GATEWAY: &str = "https://gateway.tempo-dev.workers.dev";
 const BOUNDLESS: &str = "https://api.inference.boundless.network/mpp/v1";
 const XGATE: &str = "https://api.xgate.run";
+const XGATE_MESSAGES: &str = "/providers/anthropic/v1/messages";
 const XGATE_OPERATION: &str = "messages";
 const XGATE_IDENTITY: &str = "You are nanocode, a coding agent.";
 const PAYMENT_SCHEME: &str = "payment ";
@@ -79,6 +80,10 @@ const PREPAID_REQUESTS: u32 = 2;
 const SESSION_SLOTS: usize = 64;
 const CLOSE_ATTEMPTS: u32 = 12;
 const CLOSE_RETRY: Duration = Duration::from_secs(5);
+const CLOSE_WAIT_MAX: Duration = CLOSE_RETRY.saturating_mul(CLOSE_ATTEMPTS);
+const NEXT_RUN_CLOSES: &str = "it stays open, and the next run closes it";
+const IDLE_CLOSE_REFUNDS: &str =
+    "it stays open for the next run, and the service closes it once idle and refunds the rest";
 const WATERFALL: Duration = Duration::from_secs(30);
 const WATERFALL_COLUMNS: usize = 30;
 const LIVE: Duration = Duration::from_secs(2);
@@ -323,7 +328,7 @@ struct Payments {
 
 type Slot = (String, Arc<File>);
 
-type Closable = (SessionProvider, String, Arc<File>);
+type Closable = (SessionProvider, String, Arc<File>, &'static str);
 
 #[derive(Clone, Default)]
 struct Ledger {
@@ -499,16 +504,15 @@ impl Payments {
         self.ledger.update(|ledger| {
             ledger.sessions.insert(host.clone(), session.clone());
         });
-        let close = match terms.close {
-            Close::Keep => None,
-            Close::Responses => Some(format!("{service}/responses")),
-            Close::Service => Some(service.to_string()),
+        let (url, fallback) = match terms.close {
+            Close::Keep => return Ok(wallet),
+            Close::Responses => (format!("{service}/responses"), NEXT_RUN_CLOSES),
+            Close::Service => (service.to_string(), NEXT_RUN_CLOSES),
+            Close::Path(path) => (service.join(path)?.into_string(), IDLE_CLOSE_REFUNDS),
         };
-        if let Some(url) = close {
-            self.closing.update(|closing| {
-                closing.push((session.clone(), url.clone(), users.clone()));
-            });
-        }
+        self.closing.update(|closing| {
+            closing.push((session.clone(), url.clone(), users.clone(), fallback));
+        });
         Ok(wallet)
     }
 
@@ -733,6 +737,7 @@ enum Close {
     Keep,
     Responses,
     Service,
+    Path(&'static str),
 }
 
 impl Close {
@@ -1546,7 +1551,7 @@ impl Tempo {
             &nanocode_http::Url::parse(&format!("{TEMPO_GATEWAY}/v1"))?,
             &terms,
         );
-        let xgate_messages = format!("{XGATE}/providers/anthropic/v1/messages");
+        let xgate_messages = format!("{XGATE}{XGATE_MESSAGES}");
         let xgate = Mpp::new(
             payments.wallet(
                 &nanocode_http::Url::parse(XGATE)?,
@@ -1555,7 +1560,7 @@ impl Tempo {
                         Some(_) => terms.currency,
                         None => OUSD,
                     },
-                    close: Close::Keep,
+                    close: Close::on_exit(args, Close::Path(XGATE_MESSAGES)),
                     autoswap: false,
                     prepaid: false,
                     ..terms.clone()
@@ -1910,38 +1915,47 @@ pub(crate) async fn close(closing: Closing) {
         return;
     }
     let client = nanocode_http::client();
-    for (session, url, users) in sessions.iter() {
+    let deadline = nanocode_platform::now() + CLOSE_WAIT_MAX;
+    for (session, url, users, fallback) in sessions.iter() {
         if users.try_lock().is_ok() {
-            close_session(&client, session, url).await;
+            close_session(&client, session, url, fallback, deadline).await;
         }
     }
 }
 
-async fn close_session(client: &nanocode_http::Client, session: &SessionProvider, url: &str) {
+async fn close_session(
+    client: &nanocode_http::Client,
+    session: &SessionProvider,
+    url: &str,
+    fallback: &str,
+    deadline: nanocode_platform::Instant,
+) {
     let host = nanocode_http::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_else(|| url.to_owned());
-    for _ in 0..CLOSE_ATTEMPTS {
-        match session.close(client, url).await {
-            Ok(Some(receipt)) => {
-                return eprintln!(
-                    "nanocode: closed the {host} session cooperatively (receipt {})",
-                    receipt.reference
-                );
-            }
-            Ok(None) => return,
-            Err(error) if error.to_string().contains(" 409 ") => {
-                nanocode_platform::sleep(CLOSE_RETRY).await;
-            }
-            Err(error) => {
-                return eprintln!(
-                    "nanocode: closing the {host} session: {error}; it stays open for the next run"
-                );
+    let closing = async {
+        loop {
+            match session.close(client, url).await {
+                Err(error) if error.to_string().contains(" 409 ") => {
+                    nanocode_platform::sleep(CLOSE_RETRY).await;
+                }
+                closed => return closed,
             }
         }
+    };
+    match nanocode_platform::timeout_at(deadline, closing).await {
+        Ok(Ok(Some(receipt))) => eprintln!(
+            "nanocode: closed the {host} session cooperatively (receipt {})",
+            receipt.reference
+        ),
+        Ok(Ok(None)) => {}
+        Ok(Err(error)) => eprintln!("nanocode: closing the {host} session: {error}; {fallback}"),
+        Err(_) => eprintln!(
+            "nanocode: closing the {host} session ran past the {} s exit budget, so its outcome is unknown: it may already be closing; if not, {fallback}",
+            CLOSE_WAIT_MAX.as_secs()
+        ),
     }
-    eprintln!("nanocode: the {host} session stayed busy; the next run closes it");
 }
 
 async fn balance(
@@ -2131,7 +2145,7 @@ pub(crate) fn apply(
             format!("{TEMPO_GATEWAY}/v1/responses"),
             format!("{TEMPO_GATEWAY}/v1/messages"),
             format!("{BOUNDLESS}/responses"),
-            format!("{XGATE}/providers/anthropic/v1/messages"),
+            format!("{XGATE}{XGATE_MESSAGES}"),
         ],
         false => Vec::new(),
     };
