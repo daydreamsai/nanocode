@@ -1915,9 +1915,10 @@ pub(crate) async fn close(closing: Closing) {
         return;
     }
     let client = nanocode_http::client();
+    let deadline = nanocode_platform::now() + CLOSE_WAIT_MAX;
     for (session, url, users, fallback) in sessions.iter() {
         if users.try_lock().is_ok() {
-            close_session(&client, session, url, fallback).await;
+            close_session(&client, session, url, fallback, deadline).await;
         }
     }
 }
@@ -1927,6 +1928,7 @@ async fn close_session(
     session: &SessionProvider,
     url: &str,
     fallback: &str,
+    deadline: nanocode_platform::Instant,
 ) {
     let host = nanocode_http::Url::parse(url)
         .ok()
@@ -1942,7 +1944,7 @@ async fn close_session(
             }
         }
     };
-    match nanocode_platform::timeout(CLOSE_WAIT_MAX, closing).await {
+    match nanocode_platform::timeout_at(deadline, closing).await {
         Ok(Ok(Some(receipt))) => eprintln!(
             "nanocode: closed the {host} session cooperatively (receipt {})",
             receipt.reference
@@ -1950,7 +1952,7 @@ async fn close_session(
         Ok(Ok(None)) => {}
         Ok(Err(error)) => eprintln!("nanocode: closing the {host} session: {error}; {fallback}"),
         Err(_) => eprintln!(
-            "nanocode: the {host} session did not close within {} s; {fallback}",
+            "nanocode: closing the {host} session ran past the {} s exit budget, so its outcome is unknown: it may already be closing; if not, {fallback}",
             CLOSE_WAIT_MAX.as_secs()
         ),
     }

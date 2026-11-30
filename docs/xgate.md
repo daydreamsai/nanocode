@@ -78,7 +78,7 @@ nanocode sends each paid request once. It never retries or hedges one, because a
 
 nanocode closes the XGate channel when it exits: when you quit the TUI (Ctrl-C twice, or `/quit`) and when `nc exec` finishes. It sends the close to the path it paid on, `/providers/anthropic/v1/messages`, and prints `closed the api.xgate.run session cooperatively` once XGate accepts. XGate settles what you actually spent and refunds the rest of the deposit on chain to the same Tempo account. The refund arrives once that close transaction lands. The next run opens a new channel, with gas paid by XGate.
 
-The close waits at most 60 s, so exit never hangs for long: XGate answering busy is retried every 5 s within it, a `429` is retried after its `Retry-After`, and a close request with no answer gives up after 30 s. A process killed by a signal (SIGTERM, or SIGINT to `nc exec`) exits without closing. A channel another running nanocode still pays from stays open for that process to close.
+Exit waits at most 60 s for all its closes together, so it never hangs for long: XGate answering busy is retried every 5 s within it, a `429` is retried after its `Retry-After`, and a close request with no answer gives up after 30 s. A process killed by a signal (SIGTERM, or SIGINT to `nc exec`) exits without closing. A channel another running nanocode still pays from stays open for that process to close.
 
 `--tempo-keep-session` keeps the channel open instead, so the next run reuses it and its remaining deposit without a new on-chain open. A later run without the flag closes it on exit.
 
