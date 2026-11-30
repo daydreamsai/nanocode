@@ -1598,6 +1598,11 @@ impl SessionProvider {
         fee_token: Address,
         fee_payer: bool,
     ) -> Result<TempoTxOptions, Fault> {
+        if let PrimitiveSigner::Accounts(key) = &self.signer {
+            key.allow_calls(&calls).map_err(|error| {
+                Fault::Config(format!("the Tempo ID key may not sign this batch: {error}"))
+            })?;
+        }
         let gas_price = tx::gas_price(&self.rpc)
             .await
             .map_err(|error| Fault::http(format!("failed to get gas price: {error}")))?;

@@ -10,7 +10,7 @@ use std::{
 
 use nanocode_sync::Atom;
 use nanocode_tempo::{
-    Address, CallScope, ClientData, KeyAuthorization, KeychainSignature, P256Signature,
+    Address, Call, CallScope, ClientData, KeyAuthorization, KeychainSignature, P256Signature,
     PrimitiveSignature, SelectorRule, SignatureType, SignedKeyAuthorization, SigningKey,
     TempoSignature, TempoTransaction, sha256,
 };
@@ -21,6 +21,9 @@ use super::accounts::{
     RpcKeyAuthorization,
 };
 use super::rpc::{Rpc, RpcFault};
+use super::session::channel::TIP20_CHANNEL_RESERVE_ADDRESS;
+use super::sim::{Mutation, mutated};
+use super::tempo_id::ESCROW_SIGNATURES;
 use super::tx::{self, TempoTransactionRequest};
 
 const WORD: usize = 32;
@@ -478,6 +481,26 @@ impl AccessKey {
         self.key_authorization.as_deref()
     }
 
+    pub(crate) fn allow_calls(&self, calls: &[Call]) -> Result<(), AccountsError> {
+        let calls: Vec<IntentCall<'_>> = calls
+            .iter()
+            .map(|call| IntentCall {
+                to: Some(call.to),
+                input: &call.input,
+            })
+            .collect();
+        let scopes = self
+            .key_authorization()
+            .and_then(|signed| signed.authorization.allowed_calls.as_deref());
+        match mutated(Mutation::BatchSkipsScopes) || scopes_match(scopes, Some(&calls)) {
+            true => Ok(()),
+            false => Err(AccountsError::MissingAccessKey {
+                account: self.account,
+                chain_id: self.chain_id,
+            }),
+        }
+    }
+
     pub(crate) fn sign_hash(&self, hash: &[u8; WORD]) -> Result<PrimitiveSignature, KeyError> {
         self.signer.sign_hash(hash)
     }
@@ -777,7 +800,20 @@ impl Accounts {
         }
     }
 
-    pub(crate) fn active_access_key(&self) -> Result<AccessKey, AccountsError> {
+    pub(crate) fn session_access_key(&self) -> Result<AccessKey, AccountsError> {
+        let selectors = ESCROW_SIGNATURES.map(nanocode_tempo::abi::selector);
+        let calls = selectors.each_ref().map(|selector| IntentCall {
+            to: Some(TIP20_CHANNEL_RESERVE_ADDRESS),
+            input: selector,
+        });
+        self.active_access_key(&calls)
+    }
+
+    pub(crate) fn proof_access_key(&self) -> Result<AccessKey, AccountsError> {
+        self.active_access_key(&[])
+    }
+
+    fn active_access_key(&self, calls: &[IntentCall<'_>]) -> Result<AccessKey, AccountsError> {
         match &self.source {
             Source::Store { path, .. } => {
                 let state = accounts::load_credentials(path)?;
@@ -788,7 +824,7 @@ impl Accounts {
                     account,
                     chain_id,
                     (None, None),
-                    None,
+                    (!mutated(Mutation::KeysIgnoreCalls)).then_some(calls),
                     unix_now(),
                     &self.reservations,
                 )

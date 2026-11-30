@@ -18,8 +18,8 @@ use nanocode_mpp::{
     protocol::{Challenge, Credential, Receipt},
     provider::{ManagementTransport, PaymentContext, PaymentEventFuture, PaymentProvider},
     sim::{
-        Mutation as StoreMutation, cumulative, mutate, open_channel, reserve, save_server_spent,
-        server_spent,
+        ESCROW_CALLS, Mutation as StoreMutation, cumulative, mutate, open_channel, reserve,
+        save_server_spent, server_spent, tempo_id_keys,
     },
     store::ChannelStore,
 };
@@ -80,10 +80,12 @@ pub enum MppMutation {
     SupportsAny,
     SpentSaveRegresses,
     ReserveSkipsCompare,
+    KeysIgnoreCalls,
+    BatchSkipsScopes,
 }
 
 impl MppMutation {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 15] = [
         Self::None,
         Self::DropAbandon,
         Self::ReceiptOnRefusal,
@@ -97,6 +99,8 @@ impl MppMutation {
         Self::SupportsAny,
         Self::SpentSaveRegresses,
         Self::ReserveSkipsCompare,
+        Self::KeysIgnoreCalls,
+        Self::BatchSkipsScopes,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -120,6 +124,8 @@ impl MppMutation {
             Self::SupportsAny => "supports_any",
             Self::SpentSaveRegresses => "spent_save_regresses",
             Self::ReserveSkipsCompare => "reserve_skips_compare",
+            Self::KeysIgnoreCalls => "keys_ignore_calls",
+            Self::BatchSkipsScopes => "batch_skips_scopes",
         }
     }
 
@@ -918,10 +924,41 @@ fn reservations(seed: u64, clock: &Arc<Clock>) -> Result<(), String> {
     Ok(())
 }
 
+fn access_keys(seed: u64) -> Result<(), String> {
+    let mut rng = Rng::derive(seed, "access keys");
+    let mut secret = || {
+        let mut secret = [0_u8; 32];
+        for chunk in secret.chunks_mut(8) {
+            chunk.copy_from_slice(&rng.draw().to_be_bytes());
+        }
+        secret
+    };
+    let (root, key) = (secret(), secret());
+    let omitted = rng.pick(ESCROW_CALLS);
+    let path = std::env::temp_dir().join(format!(
+        "nanocode-sim-access-keys-{}-{seed}.json",
+        std::process::id()
+    ));
+    let selected = [None, Some(omitted)].map(|omitted| tempo_id_keys(&root, &key, omitted, &path));
+    std::fs::remove_file(&path)
+        .map_err(|error| format!("removing the credentials failed: {error}"))?;
+    match selected {
+        [
+            Ok([true, true, true, false]),
+            Ok([false, true, false, false]),
+        ] => Ok(()),
+        [full, partial] => Err(format!(
+            "[session, proof, direct open, swap open] is {full:?} with every escrow call scoped and {partial:?} without escrow call {omitted}"
+        )),
+    }
+}
+
 fn simulate(seed: u64, mutation: MppMutation) -> MppOutcome {
     mutate(match mutation {
         MppMutation::SpentSaveRegresses => StoreMutation::SpentSaveRegresses,
         MppMutation::ReserveSkipsCompare => StoreMutation::ReserveSkipsCompare,
+        MppMutation::KeysIgnoreCalls => StoreMutation::KeysIgnoreCalls,
+        MppMutation::BatchSkipsScopes => StoreMutation::BatchSkipsScopes,
         _ => StoreMutation::None,
     });
     let script = Script::of(seed);
@@ -986,6 +1023,7 @@ fn simulate(seed: u64, mutation: MppMutation) -> MppOutcome {
     let wrong = judge(&script, &exchange.sent, &entries, &result, mutation)
         .and_then(|()| spent_saves(seed, &clock))
         .and_then(|()| reservations(seed, &clock))
+        .and_then(|()| access_keys(seed))
         .err();
     let count = |wanted: Settled| {
         u64::try_from(
