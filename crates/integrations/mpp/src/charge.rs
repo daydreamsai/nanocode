@@ -969,7 +969,7 @@ impl TempoCharge {
         let access_key = accounts
             .clone()
             .with_chain_id(self.chain_id)
-            .active_access_key()
+            .proof_access_key()
             .map_err(|error| {
                 Fault::config(format!("failed to select the Tempo ID access key: {error}"))
             })?;

@@ -131,7 +131,7 @@ impl Payer {
             .accounts
             .clone()
             .with_chain_id(chain_id)
-            .active_access_key()
+            .session_access_key()
             .map_err(|error| {
                 Fault::Config(format!("failed to select a Tempo ID session key: {error}"))
             })?;

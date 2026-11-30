@@ -31,6 +31,12 @@ const REQUEST_CLOSE_SIGNATURE: &str =
     "requestClose((address,address,address,address,bytes32,address,bytes32))";
 const WITHDRAW_SIGNATURE: &str =
     "withdraw((address,address,address,address,bytes32,address,bytes32))";
+pub(crate) const ESCROW_SIGNATURES: [&str; 4] = [
+    OPEN_SIGNATURE,
+    TOP_UP_SIGNATURE,
+    REQUEST_CLOSE_SIGNATURE,
+    WITHDRAW_SIGNATURE,
+];
 
 #[derive(Debug)]
 pub enum TempoIdError {
@@ -147,7 +153,7 @@ pub fn access_key_request(key_id: Address, chain_id: u64, now: u64) -> Result<Va
         json!({ "address": address(mach), "selector": selector(tx::SIGNATURE_APPROVE), "recipients": [address(swapper)] }),
         json!({ "address": address(swapper), "selector": selector(tx::SIGNATURE_SWAP_TO) }),
     ];
-    scopes.extend([OPEN_SIGNATURE, TOP_UP_SIGNATURE, REQUEST_CLOSE_SIGNATURE, WITHDRAW_SIGNATURE].map(|signature| {
+    scopes.extend(ESCROW_SIGNATURES.map(|signature| {
         json!({ "address": address(TIP20_CHANNEL_RESERVE_ADDRESS), "selector": selector(signature) })
     }));
     let fee_tokens: &[Address] = if chain_id == tx::CHAIN_ID {
